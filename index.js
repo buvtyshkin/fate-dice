@@ -9,11 +9,12 @@ const MODULE = 'fate_dice';
 const LOG = '[Fate Dice]';
 const PROMPT_KEY = 'fate_dice';
 const BUTTON_ID = 'fate_dice_button';
+const MENU_ITEM_ID = 'fate_dice_menu_item';
+const WAND_DOT_ID = 'fate_dice_wand_dot';
 const RAIL_ID = 'stk_rail';                // Story Toolkit's side rail, if it is there
 const IN_CHAT = 1;                         // extension_prompt_types.IN_CHAT
 const ROLES = { system: 0, user: 1 };      // extension_prompt_roles
 const SAMPLE = { value: 12, max: 18 };
-const NARROW = window.matchMedia('(max-width: 1000px)');   // the rail is hidden at this width
 
 const DEFAULT_RULE = '🎲 В последнем ходе {{user}} стоит пометка броска судьбы — честное число, выпавшее до тебя (3d6, от 3 до 18). Ход {{user}} — заявка; бросок решает, как она легла. Это не умение — умение задаёт характер, — а удача: обстоятельства, люди, момент. 3–5 — тяжело, 6–8 — плохо, 9–12 — обычная жизнь с шероховатостью, 13–15 — хорошо, 16–18 — редкая удача. Бросок окрашивает весь ответ: исход поступков, как приняли слова, настроение людей, ход событий. Форму выбирай свободно, силу не смягчай и не раздувай. Прошлые броски уже отыграны. Пометку в тексте не упоминай.';
 
@@ -97,9 +98,15 @@ function setArmed(on) {
 }
 
 function drawButton() {
+    // Which control shows at which width is up to style.css; these all carry the same state.
+    $(`#${WAND_DOT_ID}`).toggleClass('fate-armed', settings.enabled && settings.armed);
+    $(`#${MENU_ITEM_ID}`)
+        .toggleClass('fate-off', !settings.enabled)
+        .toggleClass('fate-armed', settings.armed)
+        .find('span').text(settings.armed ? 'Бросок судьбы ●' : 'Бросок судьбы');
     $(`#${BUTTON_ID}`)
         .toggleClass('fate-armed', settings.armed)
-        .toggle(settings.enabled)
+        .toggleClass('fate-off', !settings.enabled)
         .attr('aria-pressed', String(settings.armed))
         .attr('title', settings.armed
             ? `Бросок судьбы взведён: ${settings.formula}${settings.sticky ? ', для каждого сообщения' : ', на следующее сообщение'}`
@@ -111,13 +118,22 @@ function addButton() {
     const $b = $(`<div id="${BUTTON_ID}" class="fa-solid fa-dice interactable" tabindex="0" role="button"></div>`);
     $b.on('click', () => setArmed(!settings.armed));
     $b.appendTo('#leftSendForm');
+
+    $(`#${MENU_ITEM_ID}`).remove();
+    const $item = $(`<div id="${MENU_ITEM_ID}" class="list-group-item flex-container flexGap5 interactable" tabindex="0">`
+        + '<div class="fa-solid fa-dice extensionsMenuExtensionButton"></div><span></span></div>');
+    $item.on('click', () => setArmed(!settings.armed));
+    $('#extensionsMenu').append($item);
+
+    // A real element: the wand's ::before is its icon, and Story Toolkit's dots use ::after.
+    $(`#${WAND_DOT_ID}`).remove();
+    $('#extensionsMenuButton').append(`<span id="${WAND_DOT_ID}"></span>`);
     drawButton();
 }
 
 /** On the rail beside the chat when there is one; in the input form otherwise. */
 function placeButton() {
-    const rail = NARROW.matches ? null : document.getElementById(RAIL_ID);
-    $(`#${BUTTON_ID}`).appendTo(rail || '#leftSendForm');
+    $(`#${BUTTON_ID}`).appendTo(document.getElementById(RAIL_ID) || '#leftSendForm');
 }
 
 // ---------- /fate ----------
@@ -230,6 +246,5 @@ jQuery(() => {
     eventSource.on(eventTypes.CHAT_CHANGED, syncRule);
     // Late listeners still get APP_READY; by then Story Toolkit has built its rail.
     eventSource.on(eventTypes.APP_READY, placeButton);
-    NARROW.addEventListener('change', placeButton);
     console.log(`${LOG} загружен.`);
 });

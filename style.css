@@ -1,5 +1,5 @@
-/* In the input form when Story Toolkit's rail is absent or hidden: narrow screens keep the
-   control itself at hand. On the rail, Story Toolkit gives it the shape. */
+/* In the input form when Story Toolkit's rail is absent. On the rail, Story Toolkit gives
+   it the shape. At 1000px and below the wand menu takes over, see the end of this block. */
 #leftSendForm > #fate_dice_button {
     display: flex;
     align-items: center;
@@ -20,6 +20,30 @@
     opacity: 1;
     border-color: rgba(226, 196, 107, 0.7);
     text-shadow: 0 0 6px rgba(226, 196, 107, 0.7);
+}
+#fate_dice_button.fate-off { display: none !important; }
+
+/* Wide screens have the button, so the wand menu item and dot stay out of the way.
+   The #extensionsMenu prefix has to outweigh ST's own "#extensionsMenu > div". */
+#extensionsMenu > #fate_dice_menu_item, #fate_dice_wand_dot { display: none; }
+@media (max-width: 1000px) {
+    #fate_dice_button { display: none !important; }
+    #extensionsMenu > #fate_dice_menu_item:not(.fate-off) { display: flex; }
+    #fate_dice_menu_item.fate-armed .extensionsMenuExtensionButton { color: #e2c46b; }
+    #extensionsMenuButton { position: relative; }
+    /* Top left of the wand: Story Toolkit's green dot sits top right. */
+    #fate_dice_wand_dot.fate-armed {
+        display: block;
+        position: absolute;
+        top: 3px;
+        left: 1px;
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: #e2c46b;
+        box-shadow: 0 0 4px rgba(226, 196, 107, 0.8);
+        pointer-events: none;
+    }
 }
 
 .fate-settings label { display: block; margin-top: 8px; }
