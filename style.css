@@ -1,4 +1,5 @@
-/* Not hidden on narrow screens: unlike an indicator, this is the control itself. */
+/* In the input form when Story Toolkit's rail is absent or hidden: narrow screens keep the
+   control itself at hand. On the rail, Story Toolkit gives it the shape. */
 #leftSendForm > #fate_dice_button {
     display: flex;
     align-items: center;
@@ -12,9 +13,12 @@
     transition: opacity 0.15s, color 0.15s;
 }
 #leftSendForm > #fate_dice_button:hover { opacity: 0.8; }
-#leftSendForm > #fate_dice_button.fate-armed {
+#stk_rail > #fate_dice_button { color: var(--SmartThemeEmColor); font-size: 17px; font-weight: 900; }
+#fate_dice_button.fate-armed,
+#stk_rail > #fate_dice_button.fate-armed {
     color: #e2c46b;
     opacity: 1;
+    border-color: rgba(226, 196, 107, 0.7);
     text-shadow: 0 0 6px rgba(226, 196, 107, 0.7);
 }
 

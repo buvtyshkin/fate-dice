@@ -9,9 +9,11 @@ const MODULE = 'fate_dice';
 const LOG = '[Fate Dice]';
 const PROMPT_KEY = 'fate_dice';
 const BUTTON_ID = 'fate_dice_button';
+const RAIL_ID = 'stk_rail';                // Story Toolkit's side rail, if it is there
 const IN_CHAT = 1;                         // extension_prompt_types.IN_CHAT
 const ROLES = { system: 0, user: 1 };      // extension_prompt_roles
 const SAMPLE = { value: 12, max: 18 };
+const NARROW = window.matchMedia('(max-width: 1000px)');   // the rail is hidden at this width
 
 const DEFAULT_RULE = '🎲 В последнем ходе {{user}} стоит пометка броска судьбы — честное число, выпавшее до тебя (3d6, от 3 до 18). Ход {{user}} — заявка; бросок решает, как она легла. Это не умение — умение задаёт характер, — а удача: обстоятельства, люди, момент. 3–5 — тяжело, 6–8 — плохо, 9–12 — обычная жизнь с шероховатостью, 13–15 — хорошо, 16–18 — редкая удача. Бросок окрашивает весь ответ: исход поступков, как приняли слова, настроение людей, ход событий. Форму выбирай свободно, силу не смягчай и не раздувай. Прошлые броски уже отыграны. Пометку в тексте не упоминай.';
 
@@ -108,8 +110,14 @@ function addButton() {
     $(`#${BUTTON_ID}`).remove();
     const $b = $(`<div id="${BUTTON_ID}" class="fa-solid fa-dice interactable" tabindex="0" role="button"></div>`);
     $b.on('click', () => setArmed(!settings.armed));
-    $('#leftSendForm').append($b);
+    $b.appendTo('#leftSendForm');
     drawButton();
+}
+
+/** On the rail beside the chat when there is one; in the input form otherwise. */
+function placeButton() {
+    const rail = NARROW.matches ? null : document.getElementById(RAIL_ID);
+    $(`#${BUTTON_ID}`).appendTo(rail || '#leftSendForm');
 }
 
 // ---------- /fate ----------
@@ -220,5 +228,8 @@ jQuery(() => {
     eventSource.on(eventTypes.GENERATION_AFTER_COMMANDS, onGeneration);
     eventSource.on(eventTypes.MESSAGE_SENT, onMessageSent);
     eventSource.on(eventTypes.CHAT_CHANGED, syncRule);
+    // Late listeners still get APP_READY; by then Story Toolkit has built its rail.
+    eventSource.on(eventTypes.APP_READY, placeButton);
+    NARROW.addEventListener('change', placeButton);
     console.log(`${LOG} загружен.`);
 });
