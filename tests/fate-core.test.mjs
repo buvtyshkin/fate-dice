@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseFormula, roll, buildNote, renderRule, findFate, appendNote, lastUserMessage } from '../fate-core.js';
+import { parseFormula, roll, buildNote, renderRule, findFate, appendNote, lastUserMessage, lastUserIndex, setFate, sameFate } from '../fate-core.js';
 
 const fixed = (...values) => {
     let i = 0;
@@ -88,4 +88,32 @@ test('lastUserMessage skips the character and hidden messages', () => {
     assert.equal(lastUserMessage([reply]), null);
     assert.equal(lastUserMessage([]), null);
     assert.equal(lastUserMessage(undefined), null);
+});
+
+test('setFate rewrites the numbers of the last mark only', () => {
+    const text = 'Старый [🎲 Судьба: 4/18] ход.\nНовый ход.\n[🎲 Судьба: 9/18]';
+    assert.equal(setFate(text, { value: 15, max: 18 }), 'Старый [🎲 Судьба: 4/18] ход.\nНовый ход.\n[🎲 Судьба: 15/18]');
+    assert.equal(setFate('[🎲 удача 3 / 20]', { value: 17, max: 20 }), '[🎲 удача 17 / 20]');
+    assert.equal(setFate('без пометки', { value: 1, max: 6 }), 'без пометки');
+    assert.deepEqual(findFate(setFate('[🎲 Судьба: 12/18]', { value: 5, max: 18 })), { value: 5, max: 18 });
+});
+
+test('sameFate compares value and maximum', () => {
+    assert.equal(sameFate({ value: 3, max: 18 }, { value: 3, max: 18 }), true);
+    assert.equal(sameFate({ value: 3, max: 18 }, { value: 4, max: 18 }), false);
+    assert.equal(sameFate(null, { value: 3, max: 18 }), false);
+});
+
+test('lastUserIndex skips hidden turns and can look before a given message', () => {
+    const chat = [
+        { is_user: true, mes: 'a' },
+        { is_user: false, mes: 'b' },
+        { is_user: true, is_system: true, mes: 'hidden' },
+        { is_user: true, mes: 'c' },
+        { is_user: false, mes: 'd' },
+    ];
+    assert.equal(lastUserIndex(chat), 3);
+    assert.equal(lastUserIndex(chat, 3), 0);
+    assert.equal(lastUserIndex([]), -1);
+    assert.equal(lastUserMessage(chat).mes, 'c');
 });

@@ -1,9 +1,13 @@
-// Fate Dice: an honest outside roll the player arms by hand for one turn. The number goes
-// into the player's message as a mark, so it is saved with the chat and survives swipes.
+// Fate Dice: an honest outside roll the player arms by hand, for one turn or until disarmed.
+// The number goes into the player's message as a mark, so it is saved with the chat. A swipe
+// keeps it, or rolls again if the player chose so; each reply remembers the roll it was
+// written with, and swiping back to that reply puts its roll back into the mark.
 // The rule that tells the model how to read it is injected at depth 0, only while the
 // player's last turn carries a mark, so the cached prefix never changes.
 
-import { appendNote, buildNote, findFate, lastUserMessage, parseFormula, renderRule, roll } from './fate-core.js';
+import {
+    appendNote, buildNote, findFate, lastUserIndex, lastUserMessage, parseFormula, renderRule, roll, sameFate, setFate,
+} from './fate-core.js';
 
 const MODULE = 'fate_dice';
 const LOG = '[Fate Dice]';
@@ -22,6 +26,7 @@ const DEFAULTS = {
     enabled: true,
     armed: false,
     sticky: false,             // false: the button disarms after one message
+    reroll: false,             // true: a new swipe or a regenerate rolls the turn again
     formula: '3d6',
     template: '[🎲 Судьба: {{fate}}/{{fate_max}}]',
     newline: true,             // the mark starts on its own line
@@ -35,9 +40,33 @@ const ctx = () => SillyTavern.getContext();
 
 // ---------- roll ----------
 
+function rollNow() {
+    return roll(parseFormula(settings.formula) || parseFormula(DEFAULTS.formula));
+}
+
 function makeNote() {
-    const formula = parseFormula(settings.formula) || parseFormula(DEFAULTS.formula);
-    return buildNote(settings.template, roll(formula));
+    return buildNote(settings.template, rollNow());
+}
+
+/** Writes a roll into the mark of chat[idx], on screen and on disk. */
+async function writeFate(idx, fate) {
+    const c = ctx();
+    const mes = c.chat[idx];
+    mes.mes = setFate(mes.mes, fate);
+    if (mes.extra?.token_count != null) mes.extra.token_count = await c.getTokenCountAsync(mes.mes, 0);
+    c.updateMessageBlock(idx, mes);
+    await c.saveChat();
+}
+
+/** Re-roll mode: a new swipe or a regenerate gets its own roll for the same turn. */
+async function rerollTurn() {
+    const c = ctx();
+    const idx = lastUserIndex(c.chat);
+    const old = idx < 0 ? null : findFate(c.chat[idx].mes);
+    if (!old) return;
+    const fate = rollNow();
+    await writeFate(idx, fate);
+    console.debug(`${LOG} переброс: ${old.value}/${old.max} → ${fate.value}/${fate.max}`);
 }
 
 // ---------- rule injection ----------
@@ -59,11 +88,12 @@ function syncRule() {
  * Runs for every generation, after any edit the player made to the mark.
  * Impersonation and quiet requests (summaries and the like) are not a reply to the turn.
  */
-function onGeneration(type) {
+async function onGeneration(type, _options, dryRun) {
     if (type === 'quiet' || type === 'impersonate') {
         setRule('');
         return;
     }
+    if (!dryRun && settings.enabled && settings.reroll && (type === 'swipe' || type === 'regenerate')) await rerollTurn();
     const fate = syncRule();
     if (fate) console.debug(`${LOG} ${type}: правило в промпте, бросок ${fate.value}/${fate.max}`);
 }
@@ -89,6 +119,31 @@ async function onMessageSent(id) {
     syncRule();
 }
 
+/** A finished reply remembers the roll it answered. ST keeps message.extra per swipe. */
+function onReceived(id) {
+    const c = ctx();
+    const n = Number(id);
+    const mes = c.chat?.[n];
+    if (!mes || mes.is_user || n !== c.chat.length - 1) return;
+    const fate = findFate(c.chat[lastUserIndex(c.chat, n)]?.mes);
+    mes.extra = mes.extra || {};
+    if (fate) mes.extra.fate_roll = fate;
+    else delete mes.extra.fate_roll;
+}
+
+/** Swiping to an older reply puts its roll back into the player's mark. */
+async function onSwiped(id) {
+    const c = ctx();
+    const n = Number(id);
+    const fate = c.chat?.[n]?.extra?.fate_roll;
+    if (!settings.enabled || !fate || n !== c.chat.length - 1) return;
+    const idx = lastUserIndex(c.chat, n);
+    const shown = idx < 0 ? null : findFate(c.chat[idx].mes);
+    if (!shown || sameFate(shown, fate)) return;
+    await writeFate(idx, fate);
+    syncRule();
+}
+
 // ---------- button ----------
 
 function setArmed(on) {
@@ -110,19 +165,20 @@ function drawButton() {
         .attr('aria-pressed', String(settings.armed))
         .attr('title', settings.armed
             ? `Бросок судьбы взведён: ${settings.formula}${settings.sticky ? ', для каждого сообщения' : ', на следующее сообщение'}`
-            : 'Бросок судьбы: взвести');
+                + (settings.reroll ? ', свайп перебрасывает' : '')
+            : 'Бросок судьбы');
 }
 
 function addButton() {
     $(`#${BUTTON_ID}`).remove();
     const $b = $(`<div id="${BUTTON_ID}" class="fa-solid fa-dice interactable" tabindex="0" role="button"></div>`);
-    $b.on('click', () => setArmed(!settings.armed));
+    $b.on('click', openPanel);
     $b.appendTo('#leftSendForm');
 
     $(`#${MENU_ITEM_ID}`).remove();
     const $item = $(`<div id="${MENU_ITEM_ID}" class="list-group-item flex-container flexGap5 interactable" tabindex="0">`
         + '<div class="fa-solid fa-dice extensionsMenuExtensionButton"></div><span></span></div>');
-    $item.on('click', () => setArmed(!settings.armed));
+    $item.on('click', openPanel);
     $('#extensionsMenu').append($item);
 
     // A real element: the wand's ::before is its icon, and Story Toolkit's dots use ::after.
@@ -134,6 +190,52 @@ function addButton() {
 /** On the rail beside the chat when there is one; in the input form otherwise. */
 function placeButton() {
     $(`#${BUTTON_ID}`).appendTo(document.getElementById(RAIL_ID) || '#leftSendForm');
+}
+
+// ---------- panel ----------
+
+function escapeHtml(text) {
+    return String(text).replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[ch]);
+}
+
+/** The dice button opens this, like Story Toolkit's Guide: both modes, then arm or disarm. */
+async function openPanel() {
+    if (!settings.enabled) {
+        toastr.warning('Fate Dice выключен в настройках.');
+        return;
+    }
+    const c = ctx();
+    const choice = (name, value, on, title, note) => `
+        <label class="fate-choice">
+            <input type="radio" name="${name}" value="${value}" ${on ? 'checked' : ''}>
+            <span><b>${title}</b><small>${note}</small></span>
+        </label>`;
+    const html = `
+    <div class="fate-panel">
+        <h3>🎲 Бросок судьбы</h3>
+        <p class="fate-panel-state">${settings.armed ? 'Взведён' : 'Не взведён'} · кубик ${escapeHtml(settings.formula)}</p>
+        <div class="fate-panel-group">
+            <div class="fate-panel-title">Когда гаснет</div>
+            ${choice('fate_keep', 'once', !settings.sticky, 'После одного хода', 'бросок уходит со следующим сообщением, потом кубик гаснет')}
+            ${choice('fate_keep', 'sticky', settings.sticky, 'Пока не сниму', 'бросок к каждому сообщению')}
+        </div>
+        <div class="fate-panel-group">
+            <div class="fate-panel-title">При свайпе ответа</div>
+            ${choice('fate_swipe', 'fixed', !settings.reroll, 'Бросок закреплён', 'свайпы и перегенерация идут с тем же числом')}
+            ${choice('fate_swipe', 'reroll', settings.reroll, 'Перебрасывать', 'каждый новый свайп — новый бросок; листаешь назад — возвращается число того ответа')}
+        </div>
+    </div>`;
+    const popup = new c.Popup(html, c.POPUP_TYPE.CONFIRM, '', {
+        okButton: settings.armed ? 'Снять' : 'Взвести',
+        cancelButton: 'Закрыть',
+    });
+    popup.dlg.addEventListener('change', (e) => {
+        if (e.target.name === 'fate_keep') settings.sticky = e.target.value === 'sticky';
+        else if (e.target.name === 'fate_swipe') settings.reroll = e.target.value === 'reroll';
+        else return;
+        settingsChanged();
+    });
+    if (await popup.show() === c.POPUP_RESULT.AFFIRMATIVE) setArmed(!settings.armed);
 }
 
 // ---------- /fate ----------
@@ -177,6 +279,16 @@ function drawHints() {
     $('#fate_template_hint').toggle(!templateOk);
 }
 
+/** After any change, from the Extensions panel or the dice window. */
+function settingsChanged() {
+    ctx().saveSettingsDebounced();
+    $('#fate_sticky').prop('checked', settings.sticky);
+    $('#fate_reroll').prop('checked', settings.reroll);
+    drawButton();
+    drawHints();
+    syncRule();
+}
+
 function addSettingsPanel() {
     const html = `
     <div class="fate-settings">
@@ -187,7 +299,9 @@ function addSettingsPanel() {
             </div>
             <div class="inline-drawer-content">
                 <label class="checkbox_label"><input type="checkbox" id="fate_enabled"> Включено</label>
-                <label class="checkbox_label"><input type="checkbox" id="fate_sticky"> Залипающая кнопка: остаётся взведённой после отправки</label>
+                <label class="checkbox_label"><input type="checkbox" id="fate_sticky"> Не гаснет после отправки: бросок к каждому сообщению</label>
+                <label class="checkbox_label"><input type="checkbox" id="fate_reroll"> Перебрасывать при свайпе и перегенерации</label>
+                <small>То же выбирается в окошке, которое открывает кнопка с кубиком.</small>
                 <label for="fate_formula">Кубик (NdM)</label>
                 <input type="text" id="fate_formula" class="text_pole" spellcheck="false">
                 <small id="fate_formula_hint" class="fate-hint">Нужен вид NdM, например 3d6. Пока формула неверна, бросается ${DEFAULTS.formula}.</small>
@@ -208,22 +322,17 @@ function addSettingsPanel() {
     </div>`;
     $('#extensions_settings2').append(html);
 
-    const changed = () => {
-        ctx().saveSettingsDebounced();
-        drawButton();
-        drawHints();
-        syncRule();
-    };
     const bindCheck = (id, key) => $(id).prop('checked', settings[key]).on('input', function () {
         settings[key] = this.checked;
-        changed();
+        settingsChanged();
     });
     const bindText = (id, key) => $(id).val(settings[key]).on('input', function () {
         settings[key] = String($(this).val());
-        changed();
+        settingsChanged();
     });
     bindCheck('#fate_enabled', 'enabled');
     bindCheck('#fate_sticky', 'sticky');
+    bindCheck('#fate_reroll', 'reroll');
     bindCheck('#fate_newline', 'newline');
     bindText('#fate_formula', 'formula');
     bindText('#fate_template', 'template');
@@ -243,6 +352,8 @@ jQuery(() => {
     const { eventSource, eventTypes } = ctx();
     eventSource.on(eventTypes.GENERATION_AFTER_COMMANDS, onGeneration);
     eventSource.on(eventTypes.MESSAGE_SENT, onMessageSent);
+    eventSource.on(eventTypes.MESSAGE_RECEIVED, onReceived);
+    eventSource.on(eventTypes.MESSAGE_SWIPED, onSwiped);
     eventSource.on(eventTypes.CHAT_CHANGED, syncRule);
     // Late listeners still get APP_READY; by then Story Toolkit has built its rail.
     eventSource.on(eventTypes.APP_READY, placeButton);

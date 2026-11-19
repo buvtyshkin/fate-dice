@@ -52,3 +52,15 @@
 .fate-settings textarea { resize: vertical; }
 .fate-settings small { display: block; opacity: 0.8; }
 .fate-settings .fate-hint { color: #e2c46b; opacity: 1; }
+
+/* The window the dice button opens. */
+.fate-panel { text-align: left; }
+.fate-panel h3 { margin: 0 0 4px; text-align: center; }
+.fate-panel-state { margin: 0 0 10px; text-align: center; opacity: 0.8; }
+.fate-panel-group { margin-top: 10px; }
+.fate-panel-title { font-weight: 600; opacity: 0.85; margin-bottom: 4px; }
+.fate-choice { display: flex; gap: 8px; align-items: flex-start; padding: 5px 6px; border-radius: 6px; cursor: pointer; }
+.fate-choice:hover { background: rgba(255, 255, 255, 0.05); }
+.fate-choice input { margin-top: 3px; }
+.fate-choice b { display: block; font-weight: 600; }
+.fate-choice small { display: block; opacity: 0.75; }

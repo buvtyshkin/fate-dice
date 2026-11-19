@@ -50,6 +50,20 @@ export function findFate(text) {
     return last ? { value: Number(last[1]), max: Number(last[2]) } : null;
 }
 
+/** Puts a roll into the last fate mark of a text; the rest of the mark stays as written. */
+export function setFate(text, { value, max }) {
+    const s = String(text ?? '');
+    let last = null;
+    for (const m of s.matchAll(FATE_RE)) last = m;
+    if (!last) return s;
+    const mark = last[0].replace(/(\d+)(\s*\/\s*)(\d+)\]$/, `${value}$2${max}]`);
+    return s.slice(0, last.index) + mark + s.slice(last.index + last[0].length);
+}
+
+export function sameFate(a, b) {
+    return !!a && !!b && a.value === b.value && a.max === b.max;
+}
+
 export function appendNote(text, note, newline = true) {
     const base = String(text ?? '').replace(/\s+$/, '');
     if (!base) return note;
@@ -58,8 +72,14 @@ export function appendNote(text, note, newline = true) {
 
 /** The player's last turn the model can see: hidden messages are flagged is_system. */
 export function lastUserMessage(chat) {
-    for (let i = (chat?.length ?? 0) - 1; i >= 0; i--) {
-        if (chat[i].is_user && !chat[i].is_system) return chat[i];
+    const i = lastUserIndex(chat);
+    return i < 0 ? null : chat[i];
+}
+
+/** Index of that turn, looking only before `before`; -1 if there is none. */
+export function lastUserIndex(chat, before = chat?.length ?? 0) {
+    for (let i = Math.min(before, chat?.length ?? 0) - 1; i >= 0; i--) {
+        if (chat[i].is_user && !chat[i].is_system) return i;
     }
-    return null;
+    return -1;
 }
