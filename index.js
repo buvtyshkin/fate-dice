@@ -20,14 +20,19 @@ const IN_CHAT = 1;                         // extension_prompt_types.IN_CHAT
 const ROLES = { system: 0, user: 1 };      // extension_prompt_roles
 const SAMPLE = { value: 12, max: 18 };
 
-const DEFAULT_RULE = '🎲 В последнем ходе {{user}} стоит пометка броска судьбы — честное число, выпавшее до тебя (3d6, от 3 до 18). Ход {{user}} — заявка; бросок решает, как она легла. Это не умение — умение задаёт характер, — а удача: обстоятельства, люди, момент. 3–5 — тяжело, 6–8 — плохо, 9–12 — обычная жизнь с шероховатостью, 13–15 — хорошо, 16–18 — редкая удача. Бросок окрашивает весь ответ: исход поступков, как приняли слова, настроение людей, ход событий. Форму выбирай свободно, силу не смягчай и не раздувай. Прошлые броски уже отыграны. Пометку в тексте не упоминай.';
+// 2d9 with a narrow middle: 2–5 12%, 6–8 22%, 9–11 31%, 12–14 22%, 15–18 12%.
+// 3d6 with the old scale put almost half the turns into "ordinary life".
+const DEFAULT_RULE = '🎲 В последнем ходе {{user}} стоит пометка броска судьбы — честное число, выпавшее до тебя (2d9, от 2 до 18). Ход {{user}} — заявка; бросок решает, как она легла. Это не умение — умение задаёт характер, — а удача: обстоятельства, люди, момент. 2–5 — тяжело, 6–8 — плохо, 9–11 — обычная жизнь с шероховатостью, 12–14 — хорошо, 15–18 — большая удача. Бросок окрашивает весь ответ: исход поступков, как приняли слова, настроение людей, ход событий. Форму выбирай свободно, силу не смягчай и не раздувай. Прошлые броски уже отыграны. Пометку в тексте не упоминай.';
+
+// The 3d6 default, kept only to recognise untouched settings and move them to 2d9.
+const RULE_3D6 = '🎲 В последнем ходе {{user}} стоит пометка броска судьбы — честное число, выпавшее до тебя (3d6, от 3 до 18). Ход {{user}} — заявка; бросок решает, как она легла. Это не умение — умение задаёт характер, — а удача: обстоятельства, люди, момент. 3–5 — тяжело, 6–8 — плохо, 9–12 — обычная жизнь с шероховатостью, 13–15 — хорошо, 16–18 — редкая удача. Бросок окрашивает весь ответ: исход поступков, как приняли слова, настроение людей, ход событий. Форму выбирай свободно, силу не смягчай и не раздувай. Прошлые броски уже отыграны. Пометку в тексте не упоминай.';
 
 const DEFAULTS = {
     enabled: true,
     armed: false,
     sticky: false,             // false: the button disarms after one message
     reroll: false,             // true: a new swipe or a regenerate rolls the turn again
-    formula: '3d6',
+    formula: '2d9',
     template: '[🎲 Судьба: {{fate}}/{{fate_max}}]',
     newline: true,             // the mark starts on its own line
     rule: DEFAULT_RULE,
@@ -269,6 +274,13 @@ function loadSettings() {
     const root = ctx().extensionSettings;
     root[MODULE] = Object.assign({}, DEFAULTS, root[MODULE]);
     settings = root[MODULE];
+    // Untouched 3d6 defaults move to 2d9 together with the rule's scale; edited ones stay.
+    if (settings.formula.trim() === '3d6' && settings.rule === RULE_3D6) {
+        settings.formula = DEFAULTS.formula;
+        settings.rule = DEFAULTS.rule;
+        ctx().saveSettingsDebounced();
+        console.log(`${LOG} кубик 3d6 по умолчанию заменён на 2d9 вместе со шкалой правила.`);
+    }
 }
 
 function drawHints() {
