@@ -6,7 +6,8 @@
 // player's last turn carries a mark, so the cached prefix never changes.
 
 import {
-    appendNote, buildNote, findFate, lastUserIndex, lastUserMessage, parseFormula, renderRule, roll, sameFate, setFate,
+    appendNote, bandShares, buildNote, DICE, diceScale, findFate, lastUserIndex, lastUserMessage, parseFormula, renderRule,
+    roll, sameFate, setFate,
 } from './fate-core.js';
 
 const MODULE = 'fate_dice';
@@ -20,12 +21,12 @@ const IN_CHAT = 1;                         // extension_prompt_types.IN_CHAT
 const ROLES = { system: 0, user: 1 };      // extension_prompt_roles
 const SAMPLE = { value: 12, max: 18 };
 
-// 2d9 with a narrow middle: 2–5 12%, 6–8 22%, 9–11 31%, 12–14 22%, 15–18 12%.
-// 3d6 with the old scale put almost half the turns into "ordinary life".
-const DEFAULT_RULE = '🎲 В последнем ходе {{user}} стоит пометка броска судьбы — честное число, выпавшее до тебя (2d9, от 2 до 18). Ход {{user}} — заявка; бросок решает, как она легла. Это не умение — умение задаёт характер, — а удача: обстоятельства, люди, момент. 2–5 — тяжело, 6–8 — плохо, 9–11 — обычная жизнь с шероховатостью, 12–14 — хорошо, 15–18 — большая удача. Бросок окрашивает весь ответ: исход поступков, как приняли слова, настроение людей, ход событий. Форму выбирай свободно, силу не смягчай и не раздувай. Прошлые броски уже отыграны. Пометку в тексте не упоминай.';
+// {{fate_dice}} and {{fate_scale}} follow the chosen dice (fate-core.js, DICE).
+const DEFAULT_RULE = '🎲 В последнем ходе {{user}} стоит пометка броска судьбы — честное число, выпавшее до тебя ({{fate_dice}}). Ход {{user}} — заявка; бросок решает, как она легла. Это не умение — умение задаёт характер, — а удача: обстоятельства, люди, момент. {{fate_scale}}. Бросок окрашивает весь ответ: исход поступков, как приняли слова, настроение людей, ход событий. Форму выбирай свободно, силу не смягчай и не раздувай. Прошлые броски уже отыграны. Пометку в тексте не упоминай.';
 
-// The 3d6 default, kept only to recognise untouched settings and move them to 2d9.
-const RULE_3D6 = '🎲 В последнем ходе {{user}} стоит пометка броска судьбы — честное число, выпавшее до тебя (3d6, от 3 до 18). Ход {{user}} — заявка; бросок решает, как она легла. Это не умение — умение задаёт характер, — а удача: обстоятельства, люди, момент. 3–5 — тяжело, 6–8 — плохо, 9–12 — обычная жизнь с шероховатостью, 13–15 — хорошо, 16–18 — редкая удача. Бросок окрашивает весь ответ: исход поступков, как приняли слова, настроение людей, ход событий. Форму выбирай свободно, силу не смягчай и не раздувай. Прошлые броски уже отыграны. Пометку в тексте не упоминай.';
+// Earlier defaults with the scale written in, kept only to recognise untouched settings.
+const RULE_2D9 = '🎲 В последнем ходе {{user}} стоит пометка броска судьбы — честное число, выпавшее до тебя (2d9, от 2 до 18). Ход {{user}} — заявка; бросок решает, как она легла. Это не умение — умение задаёт характер, — а удача: обстоятельства, люди, момент. 2–5 — тяжело, 6–8 — плохо, 9–11 — обычная жизнь с шероховатостью, 12–14 — хорошо, 15–18 — большая удача. Бросок окрашивает весь ответ: исход поступков, как приняли слова, настроение людей, ход событий. Форму выбирай свободно, силу не смягчай и не раздувай. Прошлые броски уже отыграны. Пометку в тексте не упоминай.';
+const RULE_3D6 ='🎲 В последнем ходе {{user}} стоит пометка броска судьбы — честное число, выпавшее до тебя (3d6, от 3 до 18). Ход {{user}} — заявка; бросок решает, как она легла. Это не умение — умение задаёт характер, — а удача: обстоятельства, люди, момент. 3–5 — тяжело, 6–8 — плохо, 9–12 — обычная жизнь с шероховатостью, 13–15 — хорошо, 16–18 — редкая удача. Бросок окрашивает весь ответ: исход поступков, как приняли слова, настроение людей, ход событий. Форму выбирай свободно, силу не смягчай и не раздувай. Прошлые броски уже отыграны. Пометку в тексте не упоминай.';
 
 const DEFAULTS = {
     enabled: true,
@@ -85,7 +86,7 @@ function setRule(text) {
 function syncRule() {
     const c = ctx();
     const fate = settings.enabled ? findFate(lastUserMessage(c.chat)?.mes) : null;
-    setRule(fate ? c.substituteParams(renderRule(settings.rule, fate)) : '');
+    setRule(fate ? c.substituteParams(renderRule(settings.rule, fate, settings.formula)) : '');
     return fate;
 }
 
@@ -203,7 +204,20 @@ function escapeHtml(text) {
     return String(text).replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[ch]);
 }
 
-/** The dice button opens this, like Story Toolkit's Guide: both modes, then arm or disarm. */
+const DICE_NOTES = {
+    '3d6': 'колокол: обычный исход почти в половине ходов',
+    '2d9': 'треугольник: середина уже, крайности чаще',
+    '1d18': 'ровный: каждое число одинаково часто',
+};
+
+/** "тяжело 12% · плохо 22% · …" for a dice the panel offers. */
+function sharesLine(key) {
+    const shares = bandShares(key);
+    const names = ['тяжело', 'плохо', 'обычно', 'хорошо', 'удача'];
+    return shares ? shares.map((p, i) => `${names[i]} ${p}%`).join(' · ') : '';
+}
+
+/** The dice button opens this, like Story Toolkit's Guide: dice and modes, then arm or disarm. */
 async function openPanel() {
     if (!settings.enabled) {
         toastr.warning('Fate Dice выключен в настройках.');
@@ -215,10 +229,23 @@ async function openPanel() {
             <input type="radio" name="${name}" value="${value}" ${on ? 'checked' : ''}>
             <span><b>${title}</b><small>${note}</small></span>
         </label>`;
+    const current = diceScale(settings.formula)?.key;
+    const diceChoices = Object.keys(DICE).map((key) => choice('fate_dice', key, key === current, key,
+        `${DICE_NOTES[key]}<br>${sharesLine(key)}`)).join('');
+    const custom = current && !DICE[current]
+        ? choice('fate_dice', 'custom', true, `${escapeHtml(current)} — свой`, 'из настроек расширения')
+        : '';
+    const ownRule = /\{\{fate_scale\}\}/i.test(settings.rule)
+        ? ''
+        : '<small class="fate-hint">В твоём правиле шкала вписана руками: при смене кубика правь её сам или верни <code>{{fate_scale}}</code>.</small>';
     const html = `
     <div class="fate-panel">
         <h3>🎲 Бросок судьбы</h3>
-        <p class="fate-panel-state">${settings.armed ? 'Взведён' : 'Не взведён'} · кубик ${escapeHtml(settings.formula)}</p>
+        <p class="fate-panel-state">${settings.armed ? 'Взведён' : 'Не взведён'}</p>
+        <div class="fate-panel-group">
+            <div class="fate-panel-title">Кубик</div>
+            ${diceChoices}${custom}${ownRule}
+        </div>
         <div class="fate-panel-group">
             <div class="fate-panel-title">Когда гаснет</div>
             ${choice('fate_keep', 'once', !settings.sticky, 'После одного хода', 'бросок уходит со следующим сообщением, потом кубик гаснет')}
@@ -237,6 +264,7 @@ async function openPanel() {
     popup.dlg.addEventListener('change', (e) => {
         if (e.target.name === 'fate_keep') settings.sticky = e.target.value === 'sticky';
         else if (e.target.name === 'fate_swipe') settings.reroll = e.target.value === 'reroll';
+        else if (e.target.name === 'fate_dice' && DICE[e.target.value]) settings.formula = e.target.value;
         else return;
         settingsChanged();
     });
@@ -274,12 +302,14 @@ function loadSettings() {
     const root = ctx().extensionSettings;
     root[MODULE] = Object.assign({}, DEFAULTS, root[MODULE]);
     settings = root[MODULE];
-    // Untouched 3d6 defaults move to 2d9 together with the rule's scale; edited ones stay.
-    if (settings.formula.trim() === '3d6' && settings.rule === RULE_3D6) {
-        settings.formula = DEFAULTS.formula;
+    // An untouched earlier default rule gets the scale macros, so it follows the dice; an
+    // untouched 3d6 setup moves to 2d9 as before. Edited rules stay as written.
+    const was3d6 = settings.rule === RULE_3D6 && settings.formula.trim() === '3d6';
+    if (settings.rule === RULE_3D6 || settings.rule === RULE_2D9) {
         settings.rule = DEFAULTS.rule;
+        if (was3d6) settings.formula = DEFAULTS.formula;
         ctx().saveSettingsDebounced();
-        console.log(`${LOG} кубик 3d6 по умолчанию заменён на 2d9 вместе со шкалой правила.`);
+        console.log(`${LOG} правило по умолчанию переведено на макросы {{fate_dice}} и {{fate_scale}}.`);
     }
 }
 
@@ -296,6 +326,7 @@ function settingsChanged() {
     ctx().saveSettingsDebounced();
     $('#fate_sticky').prop('checked', settings.sticky);
     $('#fate_reroll').prop('checked', settings.reroll);
+    if (document.activeElement?.id !== 'fate_formula') $('#fate_formula').val(settings.formula);
     drawButton();
     drawHints();
     syncRule();
@@ -314,7 +345,7 @@ function addSettingsPanel() {
                 <label class="checkbox_label"><input type="checkbox" id="fate_sticky"> Не гаснет после отправки: бросок к каждому сообщению</label>
                 <label class="checkbox_label"><input type="checkbox" id="fate_reroll"> Перебрасывать при свайпе и перегенерации</label>
                 <small>То же выбирается в окошке, которое открывает кнопка с кубиком.</small>
-                <label for="fate_formula">Кубик (NdM)</label>
+                <label for="fate_formula">Кубик (NdM): 3d6, 2d9 и 1d18 есть в окошке кнопки, здесь можно вписать любой</label>
                 <input type="text" id="fate_formula" class="text_pole" spellcheck="false">
                 <small id="fate_formula_hint" class="fate-hint">Нужен вид NdM, например 3d6. Пока формула неверна, бросается ${DEFAULTS.formula}.</small>
                 <label for="fate_template">Шаблон пометки: <code>{{fate}}</code> — число, <code>{{fate_max}}</code> — максимум</label>
@@ -323,7 +354,7 @@ function addSettingsPanel() {
                 <label class="checkbox_label"><input type="checkbox" id="fate_newline"> Пометка с новой строки</label>
                 <label for="fate_rule">Правило для модели: те же <code>{{fate}}</code> и <code>{{fate_max}}</code>, а также <code>{{user}}</code></label>
                 <textarea id="fate_rule" class="text_pole" rows="10"></textarea>
-                <small>Шкалу в тексте при смене кубика правьте сами.</small>
+                <small><code>{{fate_dice}}</code> — кубик и диапазон, <code>{{fate_scale}}</code> — шкала под выбранный кубик (у своего кубика — пять равных полос).</small>
                 <label for="fate_role">Роль правила</label>
                 <select id="fate_role" class="text_pole">
                     <option value="system">system</option>

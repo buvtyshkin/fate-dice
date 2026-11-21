@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseFormula, roll, buildNote, renderRule, findFate, appendNote, lastUserMessage, lastUserIndex, setFate, sameFate } from '../fate-core.js';
+import { parseFormula, roll, buildNote, renderRule, findFate, appendNote, lastUserMessage, lastUserIndex, setFate, sameFate, diceScale, scaleText, evenBands, bandShares } from '../fate-core.js';
 
 const fixed = (...values) => {
     let i = 0;
@@ -116,4 +116,32 @@ test('lastUserIndex skips hidden turns and can look before a given message', () 
     assert.equal(lastUserIndex(chat, 3), 0);
     assert.equal(lastUserIndex([]), -1);
     assert.equal(lastUserMessage(chat).mes, 'c');
+});
+
+test('diceScale gives each offered dice its own scale', () => {
+    assert.equal(scaleText(diceScale('2d9')), '2–5 — тяжело, 6–8 — плохо, 9–11 — обычная жизнь с шероховатостью, 12–14 — хорошо, 15–18 — большая удача');
+    assert.equal(scaleText(diceScale('3d6')), '3–5 — тяжело, 6–8 — плохо, 9–12 — обычная жизнь с шероховатостью, 13–15 — хорошо, 16–18 — редкая удача');
+    assert.equal(scaleText(diceScale(' 1D18 ')), '1–3 — тяжело, 4–7 — плохо, 8–11 — обычная жизнь с шероховатостью, 12–15 — хорошо, 16–18 — большая удача');
+    assert.equal(diceScale('2d9').dice, '2d9, от 2 до 18');
+    assert.equal(diceScale('bad'), null);
+});
+
+test('evenBands covers the range without gaps, extra numbers in the middle', () => {
+    assert.deepEqual(evenBands(1, 20), [[1, 4], [5, 8], [9, 12], [13, 16], [17, 20]]);
+    assert.deepEqual(evenBands(1, 18), [[1, 3], [4, 7], [8, 11], [12, 15], [16, 18]]);
+    assert.deepEqual(evenBands(1, 2), [null, [1, 1], [2, 2], null, null]);
+    assert.equal(scaleText(diceScale('1d2')), '1 — плохо, 2 — обычная жизнь с шероховатостью');
+});
+
+test('bandShares matches the exact odds of each dice', () => {
+    assert.deepEqual(bandShares('3d6'), [5, 21, 48, 21, 5]);
+    assert.deepEqual(bandShares('2d9'), [12, 22, 31, 22, 12]);
+    assert.deepEqual(bandShares('1d18'), [17, 22, 22, 22, 17]);
+    assert.equal(bandShares('100d100'), null);
+});
+
+test('renderRule fills the dice and the scale for the chosen formula', () => {
+    const rule = 'Бросок {{fate}}/{{fate_max}} ({{fate_dice}}). {{fate_scale}}.';
+    assert.equal(renderRule(rule, { value: 7, max: 18 }, '1d18'),
+        'Бросок 7/18 (1d18, от 1 до 18). 1–3 — тяжело, 4–7 — плохо, 8–11 — обычная жизнь с шероховатостью, 12–15 — хорошо, 16–18 — большая удача.');
 });
