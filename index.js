@@ -1,289 +1,279 @@
-// Fate Dice: an honest outside roll the player arms by hand, for one turn or until disarmed.
-// The number goes into the player's message as a mark, so it is saved with the chat. A swipe
-// keeps it, or rolls again if the player chose so; each reply remembers the roll it was
-// written with, and swiping back to that reply puts its roll back into the mark.
-// The rule that tells the model how to read it is injected at depth 0, only while the
-// player's last turn carries a mark, so the cached prefix never changes.
+// Fate Dice: an honest outside roll for the player's turn, kept out of the chat text.
+//
+// A strip above the input shows the number for the turn being typed. It is rolled in
+// advance, can be re-rolled or typed in by hand for free before sending, and can be hidden
+// until the model has answered. On send the number is bound to that message
+// (message.extra.fate), so swipes, regenerate and continue all read the same number; it
+// changes only when the player changes it on purpose.
+//
+// The model gets it through the macros {{fate_line}}, {{fate}} and {{fate_max}}, which the
+// player places in a preset prompt after the chat history. Nothing goes into the system
+// prefix or into the history, so the prompt cache never breaks. Background requests
+// (quiet ones such as summaries and Little Helper, and impersonation) get empty macros.
 
 import {
-    appendNote, bandShares, buildNote, DICE, diceScale, findFate, lastUserIndex, lastUserMessage, parseFormula, renderRule,
-    roll, sameFate, setFate,
+    DICE, MODES, fateLine, formulaKey, isBackground, lastUserIndex, migrateSettings, modeAfterSend, parseFormula,
+    parseManual, rangeOf, roll, turnFate,
 } from './fate-core.js';
 
 const MODULE = 'fate_dice';
 const LOG = '[Fate Dice]';
-const PROMPT_KEY = 'fate_dice';
-const BUTTON_ID = 'fate_dice_button';
-const MENU_ITEM_ID = 'fate_dice_menu_item';
-const WAND_DOT_ID = 'fate_dice_wand_dot';
-const RAIL_ID = 'stk_rail';                // Story Toolkit's side rail, if it is there
-const IN_CHAT = 1;                         // extension_prompt_types.IN_CHAT
-const ROLES = { system: 0, user: 1 };      // extension_prompt_roles
-const SAMPLE = { value: 12, max: 18 };
-
-// {{fate_dice}} and {{fate_scale}} follow the chosen dice (fate-core.js, DICE).
-const DEFAULT_RULE = '🎲 В последнем ходе {{user}} стоит пометка броска судьбы — честное число, выпавшее до тебя ({{fate_dice}}). Ход {{user}} — заявка; бросок решает, как она легла. Это не умение — умение задаёт характер, — а удача: обстоятельства, люди, момент. {{fate_scale}}. Бросок окрашивает весь ответ: исход поступков, как приняли слова, настроение людей, ход событий. Форму выбирай свободно, силу не смягчай и не раздувай. Прошлые броски уже отыграны. Пометку в тексте не упоминай.';
-
-// Earlier defaults with the scale written in, kept only to recognise untouched settings.
-const RULE_2D9 = '🎲 В последнем ходе {{user}} стоит пометка броска судьбы — честное число, выпавшее до тебя (2d9, от 2 до 18). Ход {{user}} — заявка; бросок решает, как она легла. Это не умение — умение задаёт характер, — а удача: обстоятельства, люди, момент. 2–5 — тяжело, 6–8 — плохо, 9–11 — обычная жизнь с шероховатостью, 12–14 — хорошо, 15–18 — большая удача. Бросок окрашивает весь ответ: исход поступков, как приняли слова, настроение людей, ход событий. Форму выбирай свободно, силу не смягчай и не раздувай. Прошлые броски уже отыграны. Пометку в тексте не упоминай.';
-const RULE_3D6 ='🎲 В последнем ходе {{user}} стоит пометка броска судьбы — честное число, выпавшее до тебя (3d6, от 3 до 18). Ход {{user}} — заявка; бросок решает, как она легла. Это не умение — умение задаёт характер, — а удача: обстоятельства, люди, момент. 3–5 — тяжело, 6–8 — плохо, 9–12 — обычная жизнь с шероховатостью, 13–15 — хорошо, 16–18 — редкая удача. Бросок окрашивает весь ответ: исход поступков, как приняли слова, настроение людей, ход событий. Форму выбирай свободно, силу не смягчай и не раздувай. Прошлые броски уже отыграны. Пометку в тексте не упоминай.';
+const STRIP_ID = 'fate_strip';
+const MODE_NAMES = { off: 'выключен', once: 'на этот ход', every: 'на каждый ход' };
 
 const DEFAULTS = {
     enabled: true,
-    armed: false,
-    sticky: false,             // false: the button disarms after one message
-    reroll: false,             // true: a new swipe or a regenerate rolls the turn again
     formula: '2d9',
-    template: '[🎲 Судьба: {{fate}}/{{fate_max}}]',
-    newline: true,             // the mark starts on its own line
-    rule: DEFAULT_RULE,
-    role: 'system',
+    lineTemplate: 'На этот ход у Отти выпало: {{fate}}.',
+    defaultMode: 'off',
+    defaultHidden: false,
+    mode: 'off',               // the strip's mode now; set to defaultMode on every page load
+    hidden: false,             // open or hidden roll now; set to defaultHidden on every page load
+    pending: null,             // { value, max, formula, hidden }: the roll for the turn being typed
 };
 
 let settings = null;
+let genType = null;            // type of the generation in progress, null outside one
+let editing = null;            // 'pending' | 'turn' while a number is typed in by hand
 
 const ctx = () => SillyTavern.getContext();
 
-// ---------- roll ----------
+// ---------- rolls ----------
 
-function rollNow() {
-    return roll(parseFormula(settings.formula) || parseFormula(DEFAULTS.formula));
+function formula() {
+    return formulaKey(settings.formula) || DEFAULTS.formula;
 }
 
-function makeNote() {
-    return buildNote(settings.template, rollNow());
+function freshRoll(hidden = settings.hidden) {
+    return { ...roll(parseFormula(formula())), formula: formula(), hidden };
 }
 
-/** Writes a roll into the mark of chat[idx], on screen and on disk. */
-async function writeFate(idx, fate) {
+/** A roll made for another dice is thrown away: its number may not fit the new range. */
+function ensurePending() {
+    if (settings.pending?.formula !== formula()) settings.pending = freshRoll();
+}
+
+function lastTurn() {
+    const chat = ctx().chat;
+    const index = lastUserIndex(chat);
+    return index < 0 ? null : { index, message: chat[index], fate: turnFate(chat[index]) };
+}
+
+// ---------- macros ----------
+
+/** The roll the model should see now: the player's last turn's, unless this is a background request. */
+function activeFate() {
+    if (!settings?.enabled || isBackground(genType) || window.__stkHelperBusy) return null;
+    return lastTurn()?.fate || null;
+}
+
+function registerMacros() {
     const c = ctx();
-    const mes = c.chat[idx];
-    mes.mes = setFate(mes.mes, fate);
-    if (mes.extra?.token_count != null) mes.extra.token_count = await c.getTokenCountAsync(mes.mes, 0);
-    c.updateMessageBlock(idx, mes);
-    await c.saveChat();
+    c.registerMacro('fate_line', () => {
+        const line = fateLine(settings.lineTemplate, activeFate());
+        return line.includes('{{') ? c.substituteParams(line) : line;
+    }, 'Fate Dice: строка с броском последнего хода игрока или пусто');
+    c.registerMacro('fate', () => String(activeFate()?.value ?? ''), 'Fate Dice: бросок последнего хода игрока или пусто');
+    c.registerMacro('fate_max', () => {
+        if (!settings?.enabled) return '';
+        return String(activeFate()?.max ?? rangeOf(formula()).max);
+    }, 'Fate Dice: верх диапазона кубика');
 }
 
-/** Re-roll mode: a new swipe or a regenerate gets its own roll for the same turn. */
-async function rerollTurn() {
-    const c = ctx();
-    const idx = lastUserIndex(c.chat);
-    const old = idx < 0 ? null : findFate(c.chat[idx].mes);
-    if (!old) return;
-    const fate = rollNow();
-    await writeFate(idx, fate);
-    console.debug(`${LOG} переброс: ${old.value}/${old.max} → ${fate.value}/${fate.max}`);
-}
+// ---------- turns ----------
 
-// ---------- rule injection ----------
-
-function setRule(text) {
-    const role = ROLES[settings.role] ?? ROLES.system;
-    ctx().setExtensionPrompt(PROMPT_KEY, text, IN_CHAT, 0, false, role);
-}
-
-/** Rule on if the player's last turn has a mark, off otherwise. */
-function syncRule() {
-    const c = ctx();
-    const fate = settings.enabled ? findFate(lastUserMessage(c.chat)?.mes) : null;
-    setRule(fate ? c.substituteParams(renderRule(settings.rule, fate, settings.formula)) : '');
-    return fate;
-}
-
-/**
- * Runs for every generation, after any edit the player made to the mark.
- * Impersonation and quiet requests (summaries and the like) are not a reply to the turn.
- */
-async function onGeneration(type, _options, dryRun) {
-    if (type === 'quiet' || type === 'impersonate') {
-        setRule('');
-        return;
-    }
-    if (!dryRun && settings.enabled && settings.reroll && (type === 'swipe' || type === 'regenerate')) await rerollTurn();
-    const fate = syncRule();
-    if (fate) console.debug(`${LOG} ${type}: правило в промпте, бросок ${fate.value}/${fate.max}`);
-}
-
-/**
- * ST saves the message, emits this, and only then renders it and builds the prompt, so an
- * edit here reaches the model and the screen whichever way the message was sent.
- * On a normal send this is also the first moment the new turn exists for syncRule.
- */
+/** On send the strip's roll is bound to the new message; the text of the message stays as typed. */
 async function onMessageSent(id) {
-    const c = ctx();
-    const mes = c.chat?.[Number(id)];
-    // `/send at=` puts a message into the past: leave that one alone and stay armed.
-    if (settings.enabled && settings.armed && mes?.is_user && Number(id) === c.chat.length - 1) {
-        // A mark already there came from /fate or by hand: it counts as this turn's roll.
-        if (!findFate(mes.mes)) {
-            mes.mes = appendNote(mes.mes, makeNote(), settings.newline);
-            if (mes.extra?.token_count != null) mes.extra.token_count = await c.getTokenCountAsync(mes.mes, 0);
-            await c.saveChat();
-        }
-        if (!settings.sticky) setArmed(false);
-    }
-    syncRule();
-}
-
-/** A finished reply remembers the roll it answered. ST keeps message.extra per swipe. */
-function onReceived(id) {
     const c = ctx();
     const n = Number(id);
     const mes = c.chat?.[n];
-    if (!mes || mes.is_user || n !== c.chat.length - 1) return;
-    const fate = findFate(c.chat[lastUserIndex(c.chat, n)]?.mes);
+    // `/send at=` puts a message into the past: that one gets nothing.
+    if (!settings.enabled || settings.mode === 'off' || !mes?.is_user || n !== c.chat.length - 1) return;
+    ensurePending();
     mes.extra = mes.extra || {};
-    if (fate) mes.extra.fate_roll = fate;
-    else delete mes.extra.fate_roll;
+    mes.extra.fate = { ...settings.pending };
+    settings.mode = modeAfterSend(settings.mode);
+    settings.pending = freshRoll();
+    c.saveSettingsDebounced();
+    await c.saveChat();
+    render();
 }
 
-/** Swiping to an older reply puts its roll back into the player's mark. */
-async function onSwiped(id) {
-    const c = ctx();
-    const n = Number(id);
-    const fate = c.chat?.[n]?.extra?.fate_roll;
-    if (!settings.enabled || !fate || n !== c.chat.length - 1) return;
-    const idx = lastUserIndex(c.chat, n);
-    const shown = idx < 0 ? null : findFate(c.chat[idx].mes);
-    if (!shown || sameFate(shown, fate)) return;
-    await writeFate(idx, fate);
-    syncRule();
-}
-
-// ---------- button ----------
-
-function setArmed(on) {
-    settings.armed = !!on;
-    ctx().saveSettingsDebounced();
-    drawButton();
-}
-
-function drawButton() {
-    // Which control shows at which width is up to style.css; these all carry the same state.
-    $(`#${WAND_DOT_ID}`).toggleClass('fate-armed', settings.enabled && settings.armed);
-    $(`#${MENU_ITEM_ID}`)
-        .toggleClass('fate-off', !settings.enabled)
-        .toggleClass('fate-armed', settings.armed)
-        .find('span').text(settings.armed ? 'Бросок судьбы ●' : 'Бросок судьбы');
-    $(`#${BUTTON_ID}`)
-        .toggleClass('fate-armed', settings.armed)
-        .toggleClass('fate-off', !settings.enabled)
-        .attr('aria-pressed', String(settings.armed))
-        .attr('title', settings.armed
-            ? `Бросок судьбы взведён: ${settings.formula}${settings.sticky ? ', для каждого сообщения' : ', на следующее сообщение'}`
-                + (settings.reroll ? ', свайп перебрасывает' : '')
-            : 'Бросок судьбы');
-}
-
-function addButton() {
-    $(`#${BUTTON_ID}`).remove();
-    const $b = $(`<div id="${BUTTON_ID}" class="fa-solid fa-dice interactable" tabindex="0" role="button"></div>`);
-    $b.on('click', openPanel);
-    $b.appendTo('#leftSendForm');
-
-    $(`#${MENU_ITEM_ID}`).remove();
-    const $item = $(`<div id="${MENU_ITEM_ID}" class="list-group-item flex-container flexGap5 interactable" tabindex="0">`
-        + '<div class="fa-solid fa-dice extensionsMenuExtensionButton"></div><span></span></div>');
-    $item.on('click', openPanel);
-    $('#extensionsMenu').append($item);
-
-    // A real element: the wand's ::before is its icon, and Story Toolkit's dots use ::after.
-    $(`#${WAND_DOT_ID}`).remove();
-    $('#extensionsMenuButton').append(`<span id="${WAND_DOT_ID}"></span>`);
-    drawButton();
-}
-
-/** On the rail beside the chat when there is one; in the input form otherwise. */
-function placeButton() {
-    $(`#${BUTTON_ID}`).appendTo(document.getElementById(RAIL_ID) || '#leftSendForm');
-}
-
-// ---------- panel ----------
-
-function escapeHtml(text) {
-    return String(text).replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[ch]);
-}
-
-const DICE_NOTES = {
-    '3d6': 'колокол: обычный исход почти в половине ходов',
-    '2d9': 'треугольник: середина уже, крайности чаще',
-    '1d18': 'ровный: каждое число одинаково часто',
-};
-
-/** "тяжело 12% · плохо 22% · …" for a dice the panel offers. */
-function sharesLine(key) {
-    const shares = bandShares(key);
-    const names = ['тяжело', 'плохо', 'обычно', 'хорошо', 'удача'];
-    return shares ? shares.map((p, i) => `${names[i]} ${p}%`).join(' · ') : '';
-}
-
-/** The dice button opens this, like Story Toolkit's Guide: dice and modes, then arm or disarm. */
-async function openPanel() {
-    if (!settings.enabled) {
-        toastr.warning('Fate Dice выключен в настройках.');
-        return;
+/** A hidden roll is revealed once the model has answered the turn it belongs to. */
+async function onReceived(id, type) {
+    if (isBackground(type)) return;
+    const turn = lastTurn();
+    if (turn?.fate?.hidden && turn.index < Number(id)) {
+        turn.fate.hidden = false;
+        await ctx().saveChat();
     }
-    const c = ctx();
-    const choice = (name, value, on, title, note) => `
-        <label class="fate-choice">
-            <input type="radio" name="${name}" value="${value}" ${on ? 'checked' : ''}>
-            <span><b>${title}</b><small>${note}</small></span>
-        </label>`;
-    const current = diceScale(settings.formula)?.key;
-    const diceChoices = Object.keys(DICE).map((key) => choice('fate_dice', key, key === current, key,
-        `${DICE_NOTES[key]}<br>${sharesLine(key)}`)).join('');
-    const custom = current && !DICE[current]
-        ? choice('fate_dice', 'custom', true, `${escapeHtml(current)} — свой`, 'из настроек расширения')
-        : '';
-    const ownRule = /\{\{fate_scale\}\}/i.test(settings.rule)
-        ? ''
-        : '<small class="fate-hint">В твоём правиле шкала вписана руками: при смене кубика правь её сам или верни <code>{{fate_scale}}</code>.</small>';
-    const html = `
-    <div class="fate-panel">
-        <h3>🎲 Бросок судьбы</h3>
-        <p class="fate-panel-state">${settings.armed ? 'Взведён' : 'Не взведён'}</p>
-        <div class="fate-panel-group">
-            <div class="fate-panel-title">Кубик</div>
-            ${diceChoices}${custom}${ownRule}
-        </div>
-        <div class="fate-panel-group">
-            <div class="fate-panel-title">Когда гаснет</div>
-            ${choice('fate_keep', 'once', !settings.sticky, 'После одного хода', 'бросок уходит со следующим сообщением, потом кубик гаснет')}
-            ${choice('fate_keep', 'sticky', settings.sticky, 'Пока не сниму', 'бросок к каждому сообщению')}
-        </div>
-        <div class="fate-panel-group">
-            <div class="fate-panel-title">При свайпе ответа</div>
-            ${choice('fate_swipe', 'fixed', !settings.reroll, 'Бросок закреплён', 'свайпы и перегенерация идут с тем же числом')}
-            ${choice('fate_swipe', 'reroll', settings.reroll, 'Перебрасывать', 'каждый новый свайп — новый бросок; листаешь назад — возвращается число того ответа')}
-        </div>
-    </div>`;
-    const popup = new c.Popup(html, c.POPUP_TYPE.CONFIRM, '', {
-        okButton: settings.armed ? 'Снять' : 'Взвести',
-        cancelButton: 'Закрыть',
+    render();
+}
+
+async function saveTurn(turn, fate) {
+    turn.message.extra = turn.message.extra || {};
+    if (fate) turn.message.extra.fate = fate;
+    else delete turn.message.extra.fate;
+    await ctx().saveChat();
+    render();
+}
+
+// ---------- strip ----------
+
+function numberHtml(fate, act, title) {
+    if (editing === act) {
+        const range = rangeOf(fate?.formula || formula());
+        return `<input class="fate-input text_pole" type="number" inputmode="numeric" min="${range.min}" max="${range.max}"
+            value="${fate && !fate.hidden ? fate.value : ''}" data-edit="${act}">`;
+    }
+    return `<span class="fate-num" data-act="edit-${act}" title="${title}">${fate.hidden ? '?' : fate.value}</span>`
+        + `<span class="fate-max">/${fate.max}</span>`;
+}
+
+function turnHtml() {
+    const turn = lastTurn();
+    if (!turn) return '';
+    if (!turn.fate) {
+        return `<span class="fate-last">прошлый ход без броска
+            <button class="fate-btn fa-solid fa-rotate" data-act="reroll-turn" title="Бросить для отправленного хода"></button></span>`;
+    }
+    return `<span class="fate-last">прошлый ход: ${numberHtml(turn.fate, 'turn',
+        turn.fate.hidden ? 'Скрыто до ответа. Нажми, чтобы ввести своё число' : 'Нажми, чтобы ввести своё число')}
+        <button class="fate-btn fa-solid fa-rotate" data-act="reroll-turn" title="Перебросить для отправленного хода (потом свайпни)"></button>
+        <button class="fate-btn fa-solid fa-xmark" data-act="clear-turn" title="Убрать бросок с отправленного хода"></button></span>`;
+}
+
+function render() {
+    const strip = document.getElementById(STRIP_ID);
+    if (!strip || !settings) return;
+    strip.hidden = !settings.enabled;
+    if (!settings.enabled) return;
+    ensurePending();
+    const p = settings.pending;
+    strip.classList.toggle('fate-off', settings.mode === 'off');
+    strip.innerHTML = `
+        <span class="fate-now">
+            <span class="fa-solid fa-dice fate-icon"></span>
+            ${numberHtml(p, 'pending', p.hidden
+                ? 'Скрытый бросок: число узнаешь после ответа. Нажми, чтобы ввести своё'
+                : 'Число для хода, который ты набираешь. Нажми, чтобы ввести своё')}
+            <button class="fate-btn fa-solid fa-rotate" data-act="reroll" title="Перебросить"></button>
+        </span>
+        <select class="fate-mode text_pole" title="Режим кубика">
+            ${MODES.map((m) => `<option value="${m}" ${m === settings.mode ? 'selected' : ''}>${MODE_NAMES[m]}</option>`).join('')}
+        </select>
+        <button class="fate-btn fa-solid ${settings.hidden ? 'fa-eye-slash' : 'fa-eye'}" data-act="hidden"
+            title="${settings.hidden ? 'Скрытый бросок: число видно после ответа' : 'Открытый бросок'}"></button>
+        ${turnHtml()}`;
+    const input = strip.querySelector('.fate-input');
+    if (input) {
+        input.focus();
+        input.select();
+    }
+}
+
+function setMode(mode) {
+    settings.mode = MODES.includes(mode) ? mode : 'off';
+    ctx().saveSettingsDebounced();
+    render();
+}
+
+function rerollPending() {
+    settings.pending = freshRoll();
+    ctx().saveSettingsDebounced();
+    render();
+}
+
+/** A number typed in by hand is no secret any more. */
+function setPending(value) {
+    settings.pending = { value, max: rangeOf(formula()).max, formula: formula(), hidden: false };
+    ctx().saveSettingsDebounced();
+    render();
+}
+
+function commitEdit(kind, text) {
+    editing = null;
+    const turn = kind === 'turn' ? lastTurn() : null;
+    const f = turn?.fate?.formula && formulaKey(turn.fate.formula) ? turn.fate.formula : formula();
+    const value = parseManual(text, f);
+    if (String(text).trim() === '') return render();
+    if (value === null) {
+        const range = rangeOf(f);
+        toastr.warning(`Нужно целое число от ${range.min} до ${range.max}.`, 'Fate Dice');
+        return render();
+    }
+    if (kind === 'pending') return setPending(value);
+    if (turn) return saveTurn(turn, { value, max: rangeOf(f).max, formula: f, hidden: false });
+}
+
+function onStripClick(e) {
+    const act = e.target.closest('[data-act]')?.dataset.act;
+    if (!act) return;
+    const off = settings.mode === 'off';
+    if (act === 'reroll' && !off) rerollPending();
+    else if (act === 'edit-pending' && !off) { editing = 'pending'; render(); }
+    else if (act === 'hidden') {
+        settings.hidden = !settings.hidden;
+        // A number already seen is no secret: going hidden rolls a new one.
+        settings.pending = settings.hidden ? freshRoll(true) : { ...settings.pending, hidden: false };
+        ctx().saveSettingsDebounced();
+        render();
+    } else if (act === 'reroll-turn') {
+        const turn = lastTurn();
+        if (turn) saveTurn(turn, freshRoll());
+    } else if (act === 'edit-turn') { editing = 'turn'; render(); }
+    else if (act === 'clear-turn') {
+        const turn = lastTurn();
+        if (turn) saveTurn(turn, null);
+    }
+}
+
+function addStrip() {
+    document.getElementById(STRIP_ID)?.remove();
+    const strip = document.createElement('div');
+    strip.id = STRIP_ID;
+    document.getElementById('nonQRFormItems').before(strip);
+    strip.addEventListener('click', onStripClick);
+    strip.addEventListener('change', (e) => {
+        if (e.target.classList.contains('fate-mode')) setMode(e.target.value);
     });
-    popup.dlg.addEventListener('change', (e) => {
-        if (e.target.name === 'fate_keep') settings.sticky = e.target.value === 'sticky';
-        else if (e.target.name === 'fate_swipe') settings.reroll = e.target.value === 'reroll';
-        else if (e.target.name === 'fate_dice' && DICE[e.target.value]) settings.formula = e.target.value;
-        else return;
-        settingsChanged();
+    strip.addEventListener('keydown', (e) => {
+        if (!e.target.classList.contains('fate-input')) return;
+        if (e.key === 'Enter') {
+            e.preventDefault();
+            commitEdit(e.target.dataset.edit, e.target.value);
+        } else if (e.key === 'Escape') {
+            editing = null;
+            render();
+        }
     });
-    if (await popup.show() === c.POPUP_RESULT.AFFIRMATIVE) setArmed(!settings.armed);
+    strip.addEventListener('focusout', (e) => {
+        if (e.target.classList.contains('fate-input') && editing) commitEdit(e.target.dataset.edit, e.target.value);
+    });
+    render();
 }
 
 // ---------- /fate ----------
 
-function onFateCommand() {
+function onFateCommand(_args, value) {
     if (!settings.enabled) {
         toastr.warning('Fate Dice выключен в настройках.');
         return '';
     }
-    const ta = document.querySelector('#send_textarea');
-    if (findFate(ta.value)) return '';
-    const note = makeNote();
-    ta.value = appendNote(ta.value, note, settings.newline);
-    ta.dispatchEvent(new Event('input', { bubbles: true }));
-    return note;
+    const arg = String(value ?? '').trim().toLowerCase();
+    if (!arg) rerollPending();
+    else if (arg === 'off') setMode('off');
+    else if (arg === 'on') setMode(settings.defaultMode !== 'off' ? settings.defaultMode : 'every');
+    else {
+        const n = parseManual(arg, formula());
+        if (n === null) {
+            const range = rangeOf(formula());
+            toastr.warning(`/fate: нужно число от ${range.min} до ${range.max}, on или off.`);
+            return '';
+        }
+        setPending(n);
+    }
+    return settings.pending.hidden ? '' : String(settings.pending.value);
 }
 
 function registerCommand() {
@@ -291,8 +281,15 @@ function registerCommand() {
     c.SlashCommandParser.addCommandObject(c.SlashCommand.fromProps({
         name: 'fate',
         callback: onFateCommand,
-        returns: 'текст добавленной пометки, пусто, если пометка в поле уже есть',
-        helpString: 'Бросает кубик Fate Dice и дописывает пометку к тексту в поле ввода.',
+        unnamedArgumentList: [
+            c.SlashCommandArgument.fromProps({
+                description: 'пусто — перебросить; число — поставить его; on / off — включить или выключить кубик',
+                typeList: [c.ARGUMENT_TYPE.STRING],
+                isRequired: false,
+            }),
+        ],
+        returns: 'число в окошке кубика; пусто при скрытом броске',
+        helpString: 'Fate Dice: перебросить кубик для хода, который набираешь, поставить своё число или включить/выключить кубик.',
     }));
 }
 
@@ -300,39 +297,18 @@ function registerCommand() {
 
 function loadSettings() {
     const root = ctx().extensionSettings;
-    root[MODULE] = Object.assign({}, DEFAULTS, root[MODULE]);
+    root[MODULE] = Object.assign({}, DEFAULTS, migrateSettings(root[MODULE] || {}));
     settings = root[MODULE];
-    // An untouched earlier default rule gets the scale macros, so it follows the dice; an
-    // untouched 3d6 setup moves to 2d9 as before. Edited rules stay as written.
-    const was3d6 = settings.rule === RULE_3D6 && settings.formula.trim() === '3d6';
-    if (settings.rule === RULE_3D6 || settings.rule === RULE_2D9) {
-        settings.rule = DEFAULTS.rule;
-        if (was3d6) settings.formula = DEFAULTS.formula;
-        ctx().saveSettingsDebounced();
-        console.log(`${LOG} правило по умолчанию переведено на макросы {{fate_dice}} и {{fate_scale}}.`);
-    }
-}
-
-function drawHints() {
-    const formulaOk = !!parseFormula(settings.formula);
-    $('#fate_formula_hint').toggle(!formulaOk);
-    // A template the regex cannot read would roll, but the rule would never turn on.
-    const templateOk = !!findFate(buildNote(settings.template, SAMPLE));
-    $('#fate_template_hint').toggle(!templateOk);
-}
-
-/** After any change, from the Extensions panel or the dice window. */
-function settingsChanged() {
+    if (!MODES.includes(settings.defaultMode)) settings.defaultMode = DEFAULTS.defaultMode;
+    settings.mode = settings.defaultMode;
+    settings.hidden = !!settings.defaultHidden;
+    // A roll saved open is no secret, and one saved hidden must not be shown: roll again.
+    if (settings.pending && !!settings.pending.hidden !== settings.hidden) settings.pending = freshRoll();
     ctx().saveSettingsDebounced();
-    $('#fate_sticky').prop('checked', settings.sticky);
-    $('#fate_reroll').prop('checked', settings.reroll);
-    if (document.activeElement?.id !== 'fate_formula') $('#fate_formula').val(settings.formula);
-    drawButton();
-    drawHints();
-    syncRule();
 }
 
 function addSettingsPanel() {
+    const presets = Object.entries(DICE).map(([key, note]) => `<option value="${key}">${key} — ${note}</option>`).join('');
     const html = `
     <div class="fate-settings">
         <div class="inline-drawer">
@@ -342,46 +318,65 @@ function addSettingsPanel() {
             </div>
             <div class="inline-drawer-content">
                 <label class="checkbox_label"><input type="checkbox" id="fate_enabled"> Включено</label>
-                <label class="checkbox_label"><input type="checkbox" id="fate_sticky"> Не гаснет после отправки: бросок к каждому сообщению</label>
-                <label class="checkbox_label"><input type="checkbox" id="fate_reroll"> Перебрасывать при свайпе и перегенерации</label>
-                <small>То же выбирается в окошке, которое открывает кнопка с кубиком.</small>
-                <label for="fate_formula">Кубик (NdM): 3d6, 2d9 и 1d18 есть в окошке кнопки, здесь можно вписать любой</label>
-                <input type="text" id="fate_formula" class="text_pole" spellcheck="false">
+                <label for="fate_dice_pick">Кубик</label>
+                <select id="fate_dice_pick" class="text_pole">${presets}<option value="custom">свой (NdM)…</option></select>
+                <input type="text" id="fate_formula" class="text_pole" spellcheck="false" placeholder="например 4d6">
                 <small id="fate_formula_hint" class="fate-hint">Нужен вид NdM, например 3d6. Пока формула неверна, бросается ${DEFAULTS.formula}.</small>
-                <label for="fate_template">Шаблон пометки: <code>{{fate}}</code> — число, <code>{{fate_max}}</code> — максимум</label>
-                <input type="text" id="fate_template" class="text_pole" spellcheck="false">
-                <small id="fate_template_hint" class="fate-hint">Правило узнаёт только пометку вида <code>[🎲 … {{fate}}/{{fate_max}}]</code>. С таким шаблоном оно не включится.</small>
-                <label class="checkbox_label"><input type="checkbox" id="fate_newline"> Пометка с новой строки</label>
-                <label for="fate_rule">Правило для модели: те же <code>{{fate}}</code> и <code>{{fate_max}}</code>, а также <code>{{user}}</code></label>
-                <textarea id="fate_rule" class="text_pole" rows="10"></textarea>
-                <small><code>{{fate_dice}}</code> — кубик и диапазон, <code>{{fate_scale}}</code> — шкала под выбранный кубик (у своего кубика — пять равных полос).</small>
-                <label for="fate_role">Роль правила</label>
-                <select id="fate_role" class="text_pole">
-                    <option value="system">system</option>
-                    <option value="user">user</option>
+                <label for="fate_line_template">Строка для <code>{{fate_line}}</code>: <code>{{fate}}</code> — число, <code>{{fate_max}}</code> — верх диапазона</label>
+                <input type="text" id="fate_line_template" class="text_pole" spellcheck="false">
+                <label for="fate_default_mode">Режим при открытии Таверны</label>
+                <select id="fate_default_mode" class="text_pole">
+                    ${MODES.map((m) => `<option value="${m}">${MODE_NAMES[m]}</option>`).join('')}
                 </select>
+                <label class="checkbox_label"><input type="checkbox" id="fate_default_hidden"> Скрытый бросок при открытии Таверны</label>
+                <small>Поставь <code>{{fate_line}}</code> в промпт пресета после истории чата. Он раскрывается в строку с броском последнего хода игрока, если бросок есть, иначе в пустоту. В текст сообщений расширение ничего не пишет.</small>
             </div>
         </div>
     </div>`;
     $('#extensions_settings2').append(html);
 
-    const bindCheck = (id, key) => $(id).prop('checked', settings[key]).on('input', function () {
-        settings[key] = this.checked;
-        settingsChanged();
+    const drawFormula = () => {
+        const key = formulaKey(settings.formula);
+        $('#fate_dice_pick').val(DICE[key] ? key : 'custom');
+        $('#fate_formula').toggle(!DICE[key]);
+        $('#fate_formula_hint').toggle(!key);
+    };
+    const changed = () => {
+        ctx().saveSettingsDebounced();
+        drawFormula();
+        render();
+    };
+    $('#fate_enabled').prop('checked', settings.enabled).on('input', function () {
+        settings.enabled = this.checked;
+        changed();
     });
-    const bindText = (id, key) => $(id).val(settings[key]).on('input', function () {
-        settings[key] = String($(this).val());
-        settingsChanged();
+    $('#fate_dice_pick').on('change', function () {
+        const v = String($(this).val());
+        if (v !== 'custom') settings.formula = v;
+        else if (DICE[formulaKey(settings.formula)]) settings.formula = '';
+        $('#fate_formula').val(settings.formula);
+        changed();
+        if (v === 'custom') $('#fate_formula').trigger('focus');
     });
-    bindCheck('#fate_enabled', 'enabled');
-    bindCheck('#fate_sticky', 'sticky');
-    bindCheck('#fate_reroll', 'reroll');
-    bindCheck('#fate_newline', 'newline');
-    bindText('#fate_formula', 'formula');
-    bindText('#fate_template', 'template');
-    bindText('#fate_rule', 'rule');
-    bindText('#fate_role', 'role');
-    drawHints();
+    $('#fate_formula').val(settings.formula).on('input', function () {
+        settings.formula = String($(this).val());
+        ctx().saveSettingsDebounced();
+        $('#fate_formula_hint').toggle(!formulaKey(settings.formula));
+        render();
+    });
+    $('#fate_line_template').val(settings.lineTemplate).on('input', function () {
+        settings.lineTemplate = String($(this).val());
+        changed();
+    });
+    $('#fate_default_mode').val(settings.defaultMode).on('change', function () {
+        settings.defaultMode = String($(this).val());
+        changed();
+    });
+    $('#fate_default_hidden').prop('checked', settings.defaultHidden).on('input', function () {
+        settings.defaultHidden = this.checked;
+        changed();
+    });
+    drawFormula();
 }
 
 // ---------- start ----------
@@ -389,16 +384,18 @@ function addSettingsPanel() {
 jQuery(() => {
     loadSettings();
     addSettingsPanel();
-    addButton();
+    addStrip();
+    registerMacros();
     registerCommand();
 
     const { eventSource, eventTypes } = ctx();
-    eventSource.on(eventTypes.GENERATION_AFTER_COMMANDS, onGeneration);
+    eventSource.on(eventTypes.GENERATION_STARTED, (type) => { genType = type; });
+    eventSource.on(eventTypes.GENERATION_ENDED, () => { genType = null; });
+    eventSource.on(eventTypes.GENERATION_STOPPED, () => { genType = null; });
     eventSource.on(eventTypes.MESSAGE_SENT, onMessageSent);
     eventSource.on(eventTypes.MESSAGE_RECEIVED, onReceived);
-    eventSource.on(eventTypes.MESSAGE_SWIPED, onSwiped);
-    eventSource.on(eventTypes.CHAT_CHANGED, syncRule);
-    // Late listeners still get APP_READY; by then Story Toolkit has built its rail.
-    eventSource.on(eventTypes.APP_READY, placeButton);
+    for (const ev of ['CHAT_CHANGED', 'MESSAGE_DELETED', 'MESSAGE_EDITED', 'MESSAGE_UPDATED', 'MESSAGE_SWIPED']) {
+        if (eventTypes[ev]) eventSource.on(eventTypes[ev], render);
+    }
     console.log(`${LOG} загружен.`);
 });

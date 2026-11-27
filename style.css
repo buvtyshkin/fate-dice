@@ -1,66 +1,45 @@
-/* In the input form when Story Toolkit's rail is absent. On the rail, Story Toolkit gives
-   it the shape. At 1000px and below the wand menu takes over, see the end of this block. */
-#leftSendForm > #fate_dice_button {
+/* The strip above the input: the roll for the turn being typed, and the last turn's roll. */
+#fate_strip {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    justify-content: center;
-    width: calc(var(--bottomFormBlockSize) * 0.8);
-    height: var(--bottomFormBlockSize);
-    font-size: 1.1em;
-    opacity: 0.45;
-    cursor: pointer;
-    user-select: none;
-    transition: opacity 0.15s, color 0.15s;
+    gap: 4px 10px;
+    padding: 2px 8px;
+    font-size: 0.9em;
+    line-height: 1.6;
 }
-#leftSendForm > #fate_dice_button:hover { opacity: 0.8; }
-#stk_rail > #fate_dice_button { color: var(--SmartThemeEmColor); font-size: 17px; font-weight: 900; }
-#fate_dice_button.fate-armed,
-#stk_rail > #fate_dice_button.fate-armed {
+#fate_strip[hidden] { display: none; }
+#fate_strip .fate-now { display: inline-flex; align-items: center; gap: 4px; }
+#fate_strip .fate-icon { color: #e2c46b; }
+#fate_strip .fate-num {
+    min-width: 1.4em;
+    text-align: center;
+    font-weight: 700;
     color: #e2c46b;
-    opacity: 1;
-    border-color: rgba(226, 196, 107, 0.7);
-    text-shadow: 0 0 6px rgba(226, 196, 107, 0.7);
+    cursor: pointer;
+    border-bottom: 1px dashed rgba(226, 196, 107, 0.6);
 }
-#fate_dice_button.fate-off { display: none !important; }
+#fate_strip .fate-max { opacity: 0.6; }
+#fate_strip .fate-input { width: 4em; height: 1.7em; margin: 0; padding: 0 4px; font-size: 1em; }
+#fate_strip .fate-btn {
+    background: none;
+    border: none;
+    padding: 0 3px;
+    color: inherit;
+    opacity: 0.65;
+    cursor: pointer;
+}
+#fate_strip .fate-btn:hover { opacity: 1; }
+#fate_strip .fate-mode { width: auto; height: 1.8em; margin: 0; padding: 0 4px; font-size: 0.95em; }
+#fate_strip .fate-last { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; opacity: 0.85; }
 
-/* Wide screens have the button, so the wand menu item and dot stay out of the way.
-   The #extensionsMenu prefix has to outweigh ST's own "#extensionsMenu > div". */
-#extensionsMenu > #fate_dice_menu_item, #fate_dice_wand_dot { display: none; }
-@media (max-width: 1000px) {
-    #fate_dice_button { display: none !important; }
-    #extensionsMenu > #fate_dice_menu_item:not(.fate-off) { display: flex; }
-    #fate_dice_menu_item.fate-armed .extensionsMenuExtensionButton { color: #e2c46b; }
-    #extensionsMenuButton { position: relative; }
-    /* Top left of the wand: Story Toolkit's green dot sits top right. */
-    #fate_dice_wand_dot.fate-armed {
-        display: block;
-        position: absolute;
-        top: 3px;
-        left: 1px;
-        width: 7px;
-        height: 7px;
-        border-radius: 50%;
-        background: #e2c46b;
-        box-shadow: 0 0 4px rgba(226, 196, 107, 0.8);
-        pointer-events: none;
-    }
-}
+/* Off: the roll for the next turn is inactive; mode, open/hidden and the last turn still work. */
+#fate_strip.fate-off .fate-now { opacity: 0.35; }
+#fate_strip.fate-off .fate-now .fate-num,
+#fate_strip.fate-off .fate-now .fate-btn { pointer-events: none; }
 
 .fate-settings label { display: block; margin-top: 8px; }
 .fate-settings label.checkbox_label { display: flex; }
 .fate-settings .text_pole { width: 100%; }
-.fate-settings textarea { resize: vertical; }
 .fate-settings small { display: block; opacity: 0.8; }
 .fate-settings .fate-hint { color: #e2c46b; opacity: 1; }
-
-/* The window the dice button opens. */
-.fate-panel { text-align: left; }
-.fate-panel h3 { margin: 0 0 4px; text-align: center; }
-.fate-panel-state { margin: 0 0 10px; text-align: center; opacity: 0.8; }
-.fate-panel-group { margin-top: 10px; }
-.fate-panel-title { font-weight: 600; opacity: 0.85; margin-bottom: 4px; }
-.fate-choice { display: flex; gap: 8px; align-items: flex-start; padding: 5px 6px; border-radius: 6px; cursor: pointer; }
-.fate-choice:hover { background: rgba(255, 255, 255, 0.05); }
-.fate-choice input { margin-top: 3px; }
-.fate-choice b { display: block; font-weight: 600; }
-.fate-choice small { display: block; opacity: 0.75; }
