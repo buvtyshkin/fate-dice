@@ -33,6 +33,15 @@
 #fate_strip .fate-mode { width: auto; height: 1.8em; margin: 0; padding: 0 4px; font-size: 0.95em; }
 #fate_strip .fate-last { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; opacity: 0.85; }
 
+/* Phone: one line. Tighter gaps; the words are already short. */
+@media (max-width: 1000px) {
+    #fate_strip { gap: 2px 6px; padding: 2px 4px; }
+    #fate_strip .fate-now,
+    #fate_strip .fate-last { gap: 2px; }
+    #fate_strip .fate-btn { padding: 0 2px; }
+    #fate_strip .fate-mode { padding: 0 2px; }
+}
+
 /* Off: the roll for the next turn is inactive; mode, open/hidden and the last turn still work. */
 #fate_strip.fate-off .fate-now { opacity: 0.35; }
 #fate_strip.fate-off .fate-now .fate-num,

@@ -20,6 +20,9 @@ const MODULE = 'fate_dice';
 const LOG = '[Fate Dice]';
 const STRIP_ID = 'fate_strip';
 const MODE_NAMES = { off: 'выключен', once: 'на этот ход', every: 'на каждый ход' };
+// The strip sits above the input and has to fit one line on a phone: short words there,
+// the full ones in the settings and in the tooltips.
+const MODE_SHORT = { off: 'выкл', once: 'этот ход', every: 'каждый ход' };
 
 const DEFAULTS = {
     enabled: true,
@@ -134,10 +137,10 @@ function turnHtml() {
     const turn = lastTurn();
     if (!turn) return '';
     if (!turn.fate) {
-        return `<span class="fate-last">прошлый ход без броска
+        return `<span class="fate-last" title="Прошлый ход без броска">прошлый: —
             <button class="fate-btn fa-solid fa-rotate" data-act="reroll-turn" title="Бросить для отправленного хода"></button></span>`;
     }
-    return `<span class="fate-last">прошлый ход: ${numberHtml(turn.fate, 'turn',
+    return `<span class="fate-last" title="Бросок прошлого хода">прошлый: ${numberHtml(turn.fate, 'turn',
         turn.fate.hidden ? 'Скрыто до ответа. Нажми, чтобы ввести своё число' : 'Нажми, чтобы ввести своё число')}
         <button class="fate-btn fa-solid fa-rotate" data-act="reroll-turn" title="Перебросить для отправленного хода (потом свайпни)"></button>
         <button class="fate-btn fa-solid fa-xmark" data-act="clear-turn" title="Убрать бросок с отправленного хода"></button></span>`;
@@ -159,8 +162,8 @@ function render() {
                 : 'Число для хода, который ты набираешь. Нажми, чтобы ввести своё')}
             <button class="fate-btn fa-solid fa-rotate" data-act="reroll" title="Перебросить"></button>
         </span>
-        <select class="fate-mode text_pole" title="Режим кубика">
-            ${MODES.map((m) => `<option value="${m}" ${m === settings.mode ? 'selected' : ''}>${MODE_NAMES[m]}</option>`).join('')}
+        <select class="fate-mode text_pole" title="Режим кубика: ${MODE_NAMES[settings.mode]}">
+            ${MODES.map((m) => `<option value="${m}" title="${MODE_NAMES[m]}" ${m === settings.mode ? 'selected' : ''}>${MODE_SHORT[m]}</option>`).join('')}
         </select>
         <button class="fate-btn fa-solid ${settings.hidden ? 'fa-eye-slash' : 'fa-eye'}" data-act="hidden"
             title="${settings.hidden ? 'Скрытый бросок: число видно после ответа' : 'Открытый бросок'}"></button>
